@@ -61,7 +61,9 @@ fn built() -> Built {
 }
 
 fn built_from(kit: &str, extra: &[&str]) -> Built {
-    let dir = std::env::temp_dir().join(format!("schemata-b-{kit}-{}", std::process::id()));
+    let thread = std::thread::current();
+    let test = thread.name().unwrap_or("test");
+    let dir = std::env::temp_dir().join(format!("schemata-b-{kit}-{test}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     copy_dir(
         &PathBuf::from(env!("CARGO_MANIFEST_DIR"))
