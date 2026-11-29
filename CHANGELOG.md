@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.8.0 - 2026-11-29
+
+- Baseline tests, serial retries, and serial standalone tests can use the full
+  thread budget. Standalone mutants reuse the shared build's Cargo cache and
+  run faster test binaries first.
+- The shared build compiles the tests directly and can embed field deletions
+  in supported struct update expressions. Balanced shard reports now record
+  the same standalone assignments used when selecting each shard.
+- Routing keeps traces from finished binaries when the trace budget expires.
+  It can try short tests before running an expensive mutant route.
+- `--probe-before-trace` tries individual tests, groups of short tests, and
+  longer retries within a shared budget. It skips isolated tracing when
+  probes catch every embedded mutant reached by the baseline. When some
+  reached mutants remain, the usual routing decides their results.
+- `--standalone-jobs` opts into concurrent standalone builds and tests. Each
+  worker has its own mutable source tree and Cargo build directory.
+
 ## 0.7.0 - 2026-11-28
 
 - **Tracing uses the whole share.** Each trace process runs one test, but
