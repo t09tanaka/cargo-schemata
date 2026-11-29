@@ -90,6 +90,65 @@ fn a_build_with_only_standalone_mutants_skips_the_redundant_check() {
 }
 
 #[test]
+fn baseline_probes_skip_tracing_only_when_they_catch_every_embedded_mutant() {
+    let dir = copy_fixture("build_kit");
+    let _cleanup = Built {
+        dir: dir.clone(),
+        report: Value::Null,
+    };
+    let run = |output: &str, args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_cargo-schemata"))
+            .current_dir(&dir)
+            .args(["schemata", "-j", "2", "-o", output])
+            .args(args)
+            .args(["--", "--lib", "--test", "behavior"])
+            .env_remove("CARGO_TARGET_DIR")
+            .env_remove("CARGO_ENCODED_RUSTFLAGS")
+            .env_remove("RUSTFLAGS")
+            .output()
+            .unwrap()
+    };
+
+    let caught = run(
+        "caught",
+        &[
+            "--probe-before-trace",
+            "--re",
+            "delete field a from struct Cfg",
+        ],
+    );
+    let stdout = String::from_utf8_lossy(&caught.stdout);
+    assert!(
+        caught.status.success(),
+        "{}",
+        String::from_utf8_lossy(&caught.stderr)
+    );
+    assert!(stdout.contains("baseline probe: caught 1/1"), "{stdout}");
+    assert!(!stdout.contains("traced:"), "{stdout}");
+
+    let probe = run("probe", &["--probe-before-trace"]);
+    let stdout = String::from_utf8_lossy(&probe.stdout);
+    assert!(stdout.contains("baseline probe: caught"), "{stdout}");
+    assert!(stdout.contains("traced:"), "{stdout}");
+    let ordinary = run("ordinary", &[]);
+    assert_eq!(probe.status.code(), ordinary.status.code());
+    for status in ["caught", "missed", "timeout", "unviable"] {
+        let list = format!("{status}.txt");
+        assert_eq!(
+            std::fs::read(dir.join("probe").join(&list)).unwrap(),
+            std::fs::read(dir.join("ordinary").join(&list)).unwrap(),
+            "{status}"
+        );
+    }
+    assert!(
+        std::fs::metadata(dir.join("probe/missed.txt"))
+            .unwrap()
+            .len()
+            > 0
+    );
+}
+
+#[test]
 fn standalone_workers_build_and_test_their_own_mutants() {
     let dir = copy_fixture("build_kit");
     let _cleanup = Built {

@@ -24,6 +24,8 @@ use crate::span::{LineColumn, LineIndex};
 /// The environment variable that turns the runtime into a recorder: it names a
 /// file, and the first time a mutant's code is reached the id is appended to it.
 pub const TRACE_ENV: &str = "CARGO_SCHEMATA_TRACE";
+/// The file for optional test-name hints collected by the baseline.
+pub const TEST_HINTS_ENV: &str = "CARGO_SCHEMATA_TEST_HINTS";
 
 /// Module appended to the root file of every target. `ids` is one more than
 /// the highest mutant id; the recorder keeps one bit for each.
@@ -47,6 +49,27 @@ pub(crate) mod __schemata {{
     struct State {{
         selected: Option<u32>,
         trace: Option<Trace>,
+        hints: Option<::std::fs::File>,
+    }}
+    struct ThreadHits {{
+        started: ::std::time::Instant,
+        name: ::std::string::String,
+        ids: ::std::collections::HashSet<u32>,
+        file: &'static ::std::fs::File,
+    }}
+    impl ::std::ops::Drop for ThreadHits {{
+        fn drop(&mut self) {{
+            let micros = self.started.elapsed().as_micros();
+            for id in &self.ids {{
+                let _ = ::std::io::Write::write_all(
+                    &mut &*self.file,
+                    format!(\"{{id}}\\t{{micros}}\\t{{}}\\n\", self.name).as_bytes(),
+                );
+            }}
+        }}
+    }}
+    ::std::thread_local! {{
+        static HINTS_SEEN: ::std::cell::RefCell<Option<ThreadHits>> = const {{ ::std::cell::RefCell::new(None) }};
     }}
     fn init() -> State {{
         let selected = ::std::env::var(\"CARGO_SCHEMATA_MUTANT\")
@@ -60,12 +83,25 @@ pub(crate) mod __schemata {{
                 file,
                 seen: (0..{words}).map(|_| ::std::sync::atomic::AtomicU64::new(0)).collect(),
             }});
-        State {{ selected, trace }}
+        let hints = trace.as_ref()
+            .and_then(|_| ::std::env::var_os(\"{TEST_HINTS_ENV}\"))
+            .and_then(|path| ::std::fs::OpenOptions::new().append(true).create(true).open(path).ok());
+        State {{ selected, trace, hints }}
     }}
     pub fn on(n: u32) -> bool {{
         static STATE: ::std::sync::OnceLock<State> = ::std::sync::OnceLock::new();
         let state = STATE.get_or_init(init);
         if let Some(trace) = &state.trace {{
+            if let Some(hints) = &state.hints {{
+                let _ = HINTS_SEEN.try_with(|seen| {{
+                    seen.borrow_mut().get_or_insert_with(|| ThreadHits {{
+                        started: ::std::time::Instant::now(),
+                        name: ::std::thread::current().name().unwrap_or(\">unnamed<\").into(),
+                        ids: ::std::collections::HashSet::new(),
+                        file: hints,
+                    }}).ids.insert(n);
+                }});
+            }}
             let bit = 1u64 << (n % 64);
             if let Some(word) = trace.seen.get((n / 64) as usize) {{
                 let relaxed = ::std::sync::atomic::Ordering::Relaxed;

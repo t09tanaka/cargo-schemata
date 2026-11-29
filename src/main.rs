@@ -16,6 +16,7 @@ mod options;
 mod path;
 mod prepare;
 mod pretty;
+mod probe;
 mod proc;
 mod report;
 mod results;
@@ -91,6 +92,10 @@ struct Args {
     /// soon as a test fails.
     #[arg(long, help_heading = "Execution")]
     no_routing: bool,
+
+    /// Try short tests before tracing, using only failures found in those runs.
+    #[arg(long, conflicts_with_all = ["list", "build_only", "no_routing", "timeout"], help_heading = "Execution")]
+    probe_before_trace: bool,
 
     /// Seconds one mutant's tests may take. Default: five times the time of
     /// the tests without a mutant, at least 20. With routing and two or more
@@ -599,11 +604,19 @@ fn run_tests(args: &Args) -> Result<i32> {
             ..tests
         };
         let trace_file = tmp_root.join("trace-baseline.txt");
+        let hint_dir =
+            (args.probe_before_trace && tests.early_kill && !prepared.embedded.is_empty())
+                .then(|| tmp_root.join("probe-hints"));
+        if let Some(dir) = &hint_dir {
+            std::fs::create_dir(dir)?;
+        }
+
         let t = Instant::now();
         let (baseline, took_each, libtest) = match solo_tests.baseline(
             &prepared.test_binaries,
             explicit,
             route_ok.then_some(trace_file.as_path()),
+            hint_dir.as_deref(),
         )? {
             Baseline::Passed {
                 took,
@@ -633,9 +646,50 @@ fn run_tests(args: &Args) -> Result<i32> {
             par.test_threads,
             t.elapsed().as_secs_f64()
         ));
-        let routing = if route_ok && libtest.iter().any(|&l| l) {
+        let global =
+            (route_ok && libtest.iter().any(|&l| l)).then(|| route::read_trace(&trace_file));
+        let baseline_run = route::BaselineRun {
+            libtest: &libtest,
+            took: &took_each,
+        };
+        if let (Some(dir), Some(global)) = (&hint_dir, &global)
+            && !global.is_empty()
+        {
+            // Keep the usual treatment of mutants not reached by the baseline.
+            let reached: Vec<_> = prepared
+                .embedded
+                .iter()
+                .copied()
+                .filter(|id| global.contains(id))
+                .collect();
+            let start = Instant::now();
+            let caught = probe::run(
+                &tests,
+                &prepared.test_binaries,
+                &reached,
+                &baseline_run,
+                dir,
+                jobs,
+                probe::budget(baseline),
+            )?;
+            say(format!(
+                "baseline probe: caught {}/{} embedded mutants ({:.1}s)",
+                caught.len(),
+                prepared.embedded.len(),
+                start.elapsed().as_secs_f64(),
+            ));
+            prepared.embedded.retain(|id| !caught.contains_key(id));
+            results.extend(caught.into_iter().map(|(id, duration)| MutantResult {
+                id,
+                status: Status::Caught,
+                duration,
+                reason: None,
+            }));
+        }
+        let routing = if let Some(global) =
+            global.filter(|ids| ids.is_empty() || !prepared.embedded.is_empty())
+        {
             let t = Instant::now();
-            let global = route::read_trace(&trace_file);
             if global.is_empty() {
                 say("routing off: the tests of the baseline reached no mutant, so nothing was recorded"
                     .to_owned());
@@ -650,10 +704,7 @@ fn run_tests(args: &Args) -> Result<i32> {
                 match route::trace(
                     &trace_tests,
                     &prepared.test_binaries,
-                    &route::BaselineRun {
-                        libtest: &libtest,
-                        took: &took_each,
-                    },
+                    &baseline_run,
                     global,
                     par.trace_workers,
                     route::trace_budget(baseline),
