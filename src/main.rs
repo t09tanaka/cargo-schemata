@@ -743,7 +743,10 @@ fn run_tests(args: &Args) -> Result<i32> {
         // One at a time, each tested right after its build: the binaries of a
         // build (and the `CARGO_BIN_EXE_*` and working directory they carry)
         // are replaced by the next one. Nothing else runs now, so a timeout is final.
-        for id in prepared.single_ids.clone() {
+        if !prepared.single_ids.is_empty() {
+            prepared.builder.reuse_embedded_build(&prepared.work_dir);
+        }
+        for id in prepared.single_ids {
             interrupt::check()?;
             let t = Instant::now();
             let result = match prepared.builder.build(by_id[&id], false)? {

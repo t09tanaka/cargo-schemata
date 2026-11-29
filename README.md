@@ -238,7 +238,9 @@ the mutant that produced them (bisecting when a span maps to none; a non-exhaust
 rustc reports at its scrutinee, among the deleted arms of that `match`, and only an error pointing into it counts as the same error), those mutants are taken out,
 and the rest is built once with `cargo test --no-run`. Mutants whose failure may come from the
 switch itself (type mismatches and the like) and mutants that cannot be switched (const contexts
-and let-chain `&&`, for example) are built one at a time in `<target dir>/schemata/single-work`.
+and let-chain `&&`, for example) are built one at a time. For `--build-only`,
+these builds use `<target dir>/schemata/single-work` so the embedded test
+binaries in the report stay available.
 Builds use `--cap-lints=warn`, so lints like `unreachable_code` or `#![deny(warnings)]` do not
 matter. `--build-only` prints the three groups (embedded, single, unviable) and the time of each
 stage; `--json` adds the test binaries with the working directory and environment to run them in.
@@ -264,8 +266,8 @@ A plain `cargo schemata` builds as described above, then:
 4. **Mutants built on their own** (const contexts, `&&` in let chains, and
    the ones whose type changes, for example) are built and run one at a
    time, each right after its build: the test binaries and the `CARGO_BIN_EXE_*`
-   binaries of a build are replaced by the next one. They run after the others,
-   when nothing else is running.
+   binaries of a build are replaced by the next one. They run after the others
+   and reuse the source copy and Cargo cache from the shared build.
 
 What it prints (progress on stdout, or on stderr with `--json`):
 

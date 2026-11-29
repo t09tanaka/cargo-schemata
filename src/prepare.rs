@@ -663,13 +663,23 @@ pub struct SingleBuilder {
     root: PathBuf,
     cargo_target_dir: PathBuf,
     work: PathBuf,
-    target: PathBuf,
+    test_target_dir: PathBuf,
     out: PathBuf,
     cargo: Cargo,
     meta: Option<cargo_metadata::Metadata>,
 }
 
 impl SingleBuilder {
+    /// After the embedded tests have finished, the run may overwrite their
+    /// build. Reuse both its Cargo cache and its source tree, so Cargo sees
+    /// the actual edits at the same paths it fingerprinted.
+    pub fn reuse_embedded_build(&mut self, work: &Path) {
+        self.work = work.to_owned();
+        self.cargo.dir = self.work.clone();
+        self.cargo.target_dir = self.cargo_target_dir.join("schemata/target");
+        self.meta = None;
+    }
+
     fn new(
         root: PathBuf,
         cargo_target_dir: PathBuf,
@@ -693,7 +703,7 @@ impl SingleBuilder {
                 args,
             },
             work,
-            target,
+            test_target_dir: target,
             out,
             meta: None,
         })
@@ -739,7 +749,7 @@ impl SingleBuilder {
         let bins = binaries(
             &run.artifacts,
             self.meta.as_ref().expect("metadata"),
-            &self.target,
+            &self.test_target_dir,
             copy_to.as_deref(),
         )?;
         Ok(Single::Built(bins))
