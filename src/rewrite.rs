@@ -68,7 +68,8 @@ pub(crate) mod __schemata {{
         if let Some(trace) = &state.trace {{
             let bit = 1u64 << (n % 64);
             if let Some(word) = trace.seen.get((n / 64) as usize) {{
-                if word.fetch_or(bit, ::std::sync::atomic::Ordering::Relaxed) & bit == 0 {{
+                let relaxed = ::std::sync::atomic::Ordering::Relaxed;
+                if word.load(relaxed) & bit == 0 && word.fetch_or(bit, relaxed) & bit == 0 {{
                     let _ = ::std::io::Write::write_all(&mut &trace.file, format!(\"{{n}}\\n\").as_bytes());
                 }}
             }}
