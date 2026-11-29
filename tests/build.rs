@@ -144,10 +144,24 @@ fn baseline_probes_skip_tracing_when_they_catch_every_reached_mutant() {
         "{stdout}"
     );
 
+    let fallback = run(
+        "fallback",
+        &[
+            "--probe-before-trace",
+            "--re",
+            "replace limit -> usize with 1",
+        ],
+        &["--", "limit_is_positive", "--exact"],
+    );
+    let stdout = String::from_utf8_lossy(&fallback.stdout);
+    assert_eq!(fallback.status.code(), Some(1), "{stdout}");
+    assert!(stdout.contains("baseline probe: caught 0/1"), "{stdout}");
+    assert!(stdout.contains("traced:"), "{stdout}");
+    assert!(!stdout.contains("not reached by any test"), "{stdout}");
+
     let probe = run("probe", &["--probe-before-trace"], &[]);
     let stdout = String::from_utf8_lossy(&probe.stdout);
     assert!(stdout.contains("baseline probe: caught"), "{stdout}");
-    assert!(stdout.contains("traced:"), "{stdout}");
     let ordinary = run("ordinary", &[], &[]);
     assert_eq!(probe.status.code(), ordinary.status.code());
     for status in ["caught", "missed", "timeout", "unviable"] {
