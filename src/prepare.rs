@@ -513,6 +513,11 @@ pub fn prepare(
     let mut phase = Phase::Check;
     let mut budget_exhausted = false;
     let artifacts = loop {
+        // The full build already checks the original sources. Without
+        // embedded mutants there are no generated diagnostics to narrow down.
+        if active.is_empty() {
+            phase = Phase::Build;
+        }
         let (run, rendered) = emb.build(&active, phase)?;
         if run.errors.is_empty() {
             if !run.success {

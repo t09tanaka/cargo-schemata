@@ -38,10 +38,11 @@ impl Drop for Built {
     }
 }
 
-fn build_only(dir: &Path) -> Value {
+fn build_only(dir: &Path, extra: &[&str]) -> Value {
     let out = Command::new(env!("CARGO_BIN_EXE_cargo-schemata"))
         .args(["schemata", "--build-only", "--json", "-d"])
         .arg(dir)
+        .args(extra)
         .env_remove("CARGO_TARGET_DIR")
         .env_remove("CARGO_ENCODED_RUSTFLAGS")
         .env_remove("RUSTFLAGS")
@@ -56,10 +57,10 @@ fn build_only(dir: &Path) -> Value {
 }
 
 fn built() -> Built {
-    built_from("build_kit")
+    built_from("build_kit", &[])
 }
 
-fn built_from(kit: &str) -> Built {
+fn built_from(kit: &str, extra: &[&str]) -> Built {
     let dir = std::env::temp_dir().join(format!("schemata-b-{kit}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     copy_dir(
@@ -68,8 +69,17 @@ fn built_from(kit: &str) -> Built {
             .join(kit),
         &dir,
     );
-    let report = build_only(&dir);
+    let report = build_only(&dir, extra);
     Built { dir, report }
+}
+
+#[test]
+fn a_build_with_only_standalone_mutants_skips_the_redundant_check() {
+    let b = built_from("build_kit", &["--re", "src/lib[.]rs:43:"]);
+    assert_eq!(b.report["stats"]["embedded_runs"], 1);
+    assert!(b.report["embedded"].as_array().unwrap().is_empty());
+    assert!(!b.report["single"].as_array().unwrap().is_empty());
+    assert!(run_behavior(&b.report["test_binaries"], None));
 }
 
 fn find<'a>(report: &'a Value, class: &str, name_part: &str) -> &'a Value {
@@ -212,7 +222,7 @@ fn mutants_are_classified_and_embedded_ones_take_effect() {
     assert!(!run_behavior(&it["test_binaries"], None));
 
     // a second run reuses the work directory and gives the same classification
-    let again = build_only(&b.dir);
+    let again = build_only(&b.dir, &[]);
     for class in ["embedded", "single", "unviable"] {
         let ids = |v: &Value| -> Vec<u64> {
             v[class]
@@ -231,7 +241,7 @@ fn an_error_of_another_match_does_not_pick_the_arm() {
     // Both matches are over `Option<u8>`, so their E0004 read alike. Which arm
     // is the culprit has to be found from the error of its own match: the other
     // match keeps failing while the candidates of this one are taken away.
-    let b = built_from("twin_match_kit");
+    let b = built_from("twin_match_kit", &[]);
     let r = &b.report;
     for f in ["earlier", "later"] {
         find(r, "embedded", &format!("delete match arm Some(0) in {f}"));
