@@ -63,6 +63,7 @@ static initializers are listed like any other code.
 | `--build-only`               | Rewrite and build the mutants once, and report how each was built (see below)            |
 | `--json`                     | Print JSON: the report of a run, or the list as `cargo mutants --list --json` does       |
 | `-j`, `--jobs <n>`           | How many test processes run at a time. Default: `CARGO_SCHEMATA_JOBS` if set, else a quarter of the threads this run may use, at least 1 and at most 4 (see "Jobs and threads") |
+| `--standalone-jobs <n>`      | Build and test up to 4 standalone mutants concurrently in separate directories. Defaults to 1 and respects the available thread budget |
 | `--no-routing`               | Run every test for every mutant, and do not end a run at the first failed test (see "Routing") |
 | `-t`, `--timeout <secs>`     | What one mutant's tests may take. Default: five times the time of the tests without a mutant, at least 20 seconds. With routing and two or more jobs, a first run is given up sooner and run again alone with this limit (see "Time limits") |
 | `-o`, `--output <dir>`       | Where `report.json` and the `*.txt` lists are written. Default: `schemata.out`           |
@@ -264,10 +265,11 @@ A plain `cargo schemata` builds as described above, then:
    did not compile is *unviable*. Standard input is closed and the output of the
    tests is discarded.
 4. **Mutants built on their own** (const contexts, `&&` in let chains, and
-   the ones whose type changes, for example) are built and run one at a
-   time, each right after its build: the test binaries and the `CARGO_BIN_EXE_*`
-   binaries of a build are replaced by the next one. They run after the others
-   and reuse the source copy and Cargo cache from the shared build.
+   the ones whose type changes, for example) are tested immediately after
+   their builds. By default this is serial and reuses the source copy and
+   Cargo cache from the shared build. With `--standalone-jobs`, each worker
+   keeps its own source copy, binaries, Cargo cache and temporary files.
+   A timeout during concurrent testing is retried with the serial budget.
 
 What it prints (progress on stdout, or on stderr with `--json`):
 

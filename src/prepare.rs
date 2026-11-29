@@ -128,12 +128,13 @@ enum Phase {
     Build,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Cargo {
     dir: PathBuf,
     target_dir: PathBuf,
     packages: Vec<String>,
     args: Vec<String>,
+    jobs: Option<usize>,
 }
 
 struct Run {
@@ -161,6 +162,10 @@ impl Cargo {
             .env("CARGO_ENCODED_RUSTFLAGS", encoded_rustflags())
             .env("INSTA_UPDATE", "no")
             .env_remove(MUTANT_ENV);
+        if let Some(jobs) = self.jobs {
+            cmd.env("CARGO_BUILD_JOBS", jobs.to_string())
+                .env("CARGO_BUILD_BUILD_DIR", &self.target_dir);
+        }
         let out = run_group(&mut cmd, None, &Sink::Capture).context("failed to run cargo")?;
         let parsed = parse_messages(&out.stdout);
         Ok(Run {
@@ -488,6 +493,7 @@ pub fn prepare(
             target_dir: schemata_dir.join("target"),
             packages: package_names.clone(),
             args: opts.cargo_args.clone(),
+            jobs: None,
         },
         files,
         work: &work,
@@ -663,7 +669,7 @@ pub enum Single {
 }
 
 /// Builds mutants one at a time in `<target dir>/schemata/single-work`.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct SingleBuilder {
     root: PathBuf,
     cargo_target_dir: PathBuf,
@@ -683,6 +689,35 @@ impl SingleBuilder {
         self.cargo.dir = self.work.clone();
         self.cargo.target_dir = self.cargo_target_dir.join("schemata/target");
         self.meta = None;
+    }
+
+    /// Keep each worker's sources, binaries and test files on separate paths.
+    /// A worker owns its Cargo cache for the entire run.
+    pub fn worker(&self, index: usize, build_threads: usize) -> Self {
+        let mut worker = self.clone();
+        worker.cargo.jobs = Some(build_threads);
+        if index > 0 {
+            let path = self
+                .cargo_target_dir
+                .join("schemata")
+                .join(format!("standalone-{index}"));
+            worker.work = path.join("work");
+            worker.cargo.dir = worker.work.clone();
+            worker.cargo.target_dir = path.join("target");
+            worker.test_target_dir = path.join("test-target");
+            worker.meta = None;
+        }
+        worker
+    }
+
+    pub fn has_build_overrides(&self) -> bool {
+        self.cargo.args.iter().any(|arg| {
+            arg == "--jobs"
+                || arg.starts_with("--jobs=")
+                || arg.starts_with("-j")
+                || arg == "--config"
+                || arg.starts_with("--config=")
+        }) || std::env::var_os("CARGO_BUILD_BUILD_DIR").is_some()
     }
 
     fn new(
@@ -706,6 +741,7 @@ impl SingleBuilder {
                 target_dir: target.clone(),
                 packages,
                 args,
+                jobs: None,
             },
             work,
             test_target_dir: target,

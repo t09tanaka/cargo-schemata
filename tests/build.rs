@@ -60,7 +60,7 @@ fn built() -> Built {
     built_from("build_kit", &[])
 }
 
-fn built_from(kit: &str, extra: &[&str]) -> Built {
+fn copy_fixture(kit: &str) -> PathBuf {
     let thread = std::thread::current();
     let test = thread.name().unwrap_or("test");
     let dir = std::env::temp_dir().join(format!("schemata-b-{kit}-{test}-{}", std::process::id()));
@@ -71,6 +71,11 @@ fn built_from(kit: &str, extra: &[&str]) -> Built {
             .join(kit),
         &dir,
     );
+    dir
+}
+
+fn built_from(kit: &str, extra: &[&str]) -> Built {
+    let dir = copy_fixture(kit);
     let report = build_only(&dir, extra);
     Built { dir, report }
 }
@@ -82,6 +87,127 @@ fn a_build_with_only_standalone_mutants_skips_the_redundant_check() {
     assert!(b.report["embedded"].as_array().unwrap().is_empty());
     assert!(!b.report["single"].as_array().unwrap().is_empty());
     assert!(run_behavior(&b.report["test_binaries"], None));
+}
+
+#[test]
+fn standalone_workers_build_and_test_their_own_mutants() {
+    let dir = copy_fixture("build_kit");
+    let _cleanup = Built {
+        dir: dir.clone(),
+        report: Value::Null,
+    };
+    let run = |jobs: &str, output: &str| {
+        let run = Command::new(env!("CARGO_BIN_EXE_cargo-schemata"))
+            .current_dir(&dir)
+            .args([
+                "schemata",
+                "--no-routing",
+                "--standalone-jobs",
+                jobs,
+                "--output",
+                output,
+                "--re",
+                r"replace \+ with - in sum_text|with ::std::iter::empty\(",
+            ])
+            .env_remove("CARGO_TARGET_DIR")
+            .env_remove("CARGO_BUILD_BUILD_DIR")
+            .env_remove("CARGO_ENCODED_RUSTFLAGS")
+            .env_remove("RUSTFLAGS")
+            .env("RUST_TEST_THREADS", "4")
+            .env("CARGO_BUILD_JOBS", "4")
+            .output()
+            .unwrap();
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        String::from_utf8(run.stdout).unwrap()
+    };
+    run("1", "serial");
+    let parallel = run("2", "parallel");
+    assert!(
+        parallel.contains("standalone: 2 of 2 requested job(s)"),
+        "{parallel}"
+    );
+    // Both fallback mutants must be built and caught, regardless of which
+    // worker received each one or which mutant ran first.
+    let caught = std::fs::read_to_string(dir.join("parallel/caught.txt")).unwrap();
+    assert_eq!(caught.lines().count(), 2, "{caught}");
+    assert_eq!(
+        caught,
+        std::fs::read_to_string(dir.join("serial/caught.txt")).unwrap()
+    );
+}
+
+#[test]
+fn standalone_timeouts_are_decided_again_with_the_full_thread_budget() {
+    let dir = copy_fixture("tmp_kit");
+    let _cleanup = Built {
+        dir: dir.clone(),
+        report: Value::Null,
+    };
+    std::fs::write(dir.join("src/lib.rs"), "pub const LIMIT: i32 = 4 + 2;\n").unwrap();
+    std::fs::write(
+        dir.join("tests/behavior.rs"),
+        r#"
+#[test]
+fn checks_limit() {
+    use std::io::Write;
+    let value = tmp_kit::LIMIT;
+    if value != 6 {
+        let threads = std::env::var("RUST_TEST_THREADS").unwrap();
+        let observation = format!("{threads}\n");
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(std::env::var_os("SCHEMATA_TEST_OBSERVATIONS").unwrap())
+            .unwrap()
+            .write_all(observation.as_bytes())
+            .unwrap();
+        if threads == "2" {
+            std::thread::sleep(std::time::Duration::from_secs(30));
+        }
+    }
+    assert_eq!(value, 6);
+}
+"#,
+    )
+    .unwrap();
+    let temp = dir.join("observations.txt");
+    let run = Command::new(env!("CARGO_BIN_EXE_cargo-schemata"))
+        .current_dir(&dir)
+        .args([
+            "schemata",
+            "--no-routing",
+            "--standalone-jobs",
+            "2",
+            "--timeout",
+            "1",
+            "--re",
+            r"replace \+ with [*-]",
+        ])
+        .env_remove("CARGO_TARGET_DIR")
+        .env_remove("CARGO_BUILD_BUILD_DIR")
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        .env_remove("RUSTFLAGS")
+        .env("RUST_TEST_THREADS", "4")
+        .env("CARGO_BUILD_JOBS", "4")
+        .env("SCHEMATA_TEST_OBSERVATIONS", &temp)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let caught = std::fs::read_to_string(dir.join("schemata.out/caught.txt")).unwrap();
+    assert_eq!(caught.lines().count(), 2, "{caught}");
+    let observations = std::fs::read_to_string(temp).unwrap();
+    assert_eq!(
+        observations.lines().collect::<Vec<_>>(),
+        ["2", "2", "4", "4"]
+    );
 }
 
 fn find<'a>(report: &'a Value, class: &str, name_part: &str) -> &'a Value {

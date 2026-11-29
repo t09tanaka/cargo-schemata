@@ -23,6 +23,7 @@ mod rewrite;
 mod route;
 mod shard;
 mod span;
+mod standalone;
 mod sync;
 mod tmpdir;
 mod visit;
@@ -42,7 +43,6 @@ use crate::in_diff::DiffFilterError;
 use crate::interrupt::Interrupted;
 use crate::mutant::Mutant;
 use crate::options::{Config, Filters, Options, Usage};
-use crate::prepare::Single;
 use crate::results::{Counts, MutantResult, Status};
 use crate::shard::{Shard, Sharding};
 use crate::workspace::{Package, PackageFilter, Workspace};
@@ -80,6 +80,11 @@ struct Args {
     /// `--test-threads` after `--` (then the jobs are those threads / that).
     #[arg(long, short = 'j', value_parser = clap::value_parser!(u32).range(1..), help_heading = "Execution")]
     jobs: Option<u32>,
+
+    /// Build and test standalone mutants concurrently in separate directories.
+    /// Limited by the available thread budget. Default: 1.
+    #[arg(long, conflicts_with_all = ["list", "build_only"], value_parser = clap::value_parser!(u32).range(1..=4), help_heading = "Execution")]
+    standalone_jobs: Option<u32>,
 
     /// Run every test for every mutant. By default each mutant runs only the
     /// tests that reach it (found by running each test alone once), and ends as
@@ -743,34 +748,39 @@ fn run_tests(args: &Args) -> Result<i32> {
                 Ran::Caught | Ran::Missed => None,
             },
         }));
-        // One at a time, each tested right after its build: the binaries of a
-        // build (and the `CARGO_BIN_EXE_*` and working directory they carry)
-        // are replaced by the next one. Nothing else runs now, so a timeout is final.
+        // Each worker tests a standalone mutant before reusing its build paths.
         if !prepared.single_ids.is_empty() {
             prepared.builder.reuse_embedded_build(&prepared.work_dir);
-        }
-        for id in prepared.single_ids {
-            interrupt::check()?;
-            let t = Instant::now();
-            let result = match prepared.builder.build(by_id[&id], false)? {
-                Single::Unviable(why) => MutantResult {
-                    id,
-                    status: Status::Unviable,
-                    duration: Duration::ZERO,
-                    reason: Some(why),
-                },
-                Single::Built(bins) => {
-                    let (ran, took) = solo_tests.run(&bins, None, "0", Some(timeout))?;
-                    MutantResult {
-                        id,
-                        status: status_of(ran),
-                        duration: took,
-                        reason: (ran == Ran::Timeout).then(|| results::timeout_reason(timeout)),
-                    }
-                }
-            };
-            line(id, result.status.word(), t.elapsed());
-            results.push(result);
+            let standalone = standalone::Parallelism::new(
+                args.standalone_jobs.unwrap_or(1) as usize,
+                par.share,
+                exec::user_test_threads(&bin_args),
+                prepared.single_ids.len(),
+                prepared.builder.has_build_overrides(),
+            );
+            if standalone.jobs > 1 {
+                say(format!(
+                    "standalone: {} of {} requested job(s), {} Cargo job(s) and {} test thread(s) each",
+                    standalone.jobs,
+                    args.standalone_jobs.unwrap_or(1),
+                    standalone.build_threads,
+                    standalone.test_threads
+                ));
+            } else if args.standalone_jobs.is_some_and(|jobs| jobs > 1) {
+                say(
+                    "standalone: using one job for the selected mutants and build settings"
+                        .to_owned(),
+                );
+            }
+            let mutants: Vec<&Mutant> = prepared.single_ids.iter().map(|id| by_id[id]).collect();
+            results.extend(standalone::run(
+                prepared.builder,
+                &mutants,
+                &solo_tests,
+                standalone,
+                timeout,
+                &|result, took| line(result.id, result.status.word(), took),
+            )?);
         }
         say(format!(
             "mutants: run in {:.1}s",
