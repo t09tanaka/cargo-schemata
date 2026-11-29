@@ -29,6 +29,10 @@ use crate::proc::{Sink, run_group};
 const WHOLE_BINARY_PERCENT: usize = 80;
 /// Longest total length of the test names put on one command line.
 const MAX_NAMES_BYTES: usize = 32 * 1024;
+/// The first pass can try a small group of tests that were quick in isolation.
+const QUICK_TEST: Duration = Duration::from_millis(20);
+const QUICK_BATCH: Duration = Duration::from_millis(500);
+const SLOW_BATCH: Duration = Duration::from_secs(5);
 /// The least time tracing may take, whatever the baseline.
 const MIN_TRACE_BUDGET: Duration = Duration::from_secs(60);
 /// How many times the baseline tracing may take.
@@ -134,6 +138,52 @@ pub struct Routing {
 }
 
 impl Routing {
+    fn exact_args<'a>(&self, names: impl IntoIterator<Item = &'a String>) -> Vec<String> {
+        let mut args = self.rest.clone();
+        if !args.iter().any(|a| a == "--exact") {
+            args.push("--exact".to_owned());
+        }
+        args.extend(names.into_iter().cloned());
+        args
+    }
+
+    /// Try the quick tests of the most expensive fully traced binary first.
+    /// Use only tests that reached the mutant and passed alone in its trace.
+    pub fn quick_step(&self, id: usize) -> Option<Step> {
+        let hits = self.reach.get(&id)?;
+        self.bins
+            .iter()
+            .zip(hits)
+            .enumerate()
+            .filter(|(_, (route, _))| route.traced)
+            .filter_map(|(bin, (route, hits))| {
+                let mut quick = Duration::ZERO;
+                let mut slow = Duration::ZERO;
+                let mut names = Vec::new();
+                let mut bytes = 0;
+                for &test in hits {
+                    let time = route.times[test];
+                    let name = &route.tests[test];
+                    let argument_bytes = name.len() + 1;
+                    if time > QUICK_TEST {
+                        slow += time;
+                    } else if quick + time <= QUICK_BATCH
+                        && bytes + argument_bytes <= MAX_NAMES_BYTES
+                    {
+                        names.push(name);
+                        quick += time;
+                        bytes += argument_bytes;
+                    }
+                }
+                (slow >= SLOW_BATCH && !names.is_empty()).then_some((slow, bin, names))
+            })
+            .max_by_key(|(slow, _, _)| *slow)
+            .map(|(_, bin, names)| Step {
+                bin,
+                args: Some(self.exact_args(names)),
+            })
+    }
+
     #[cfg(test)]
     fn plan(&self, id: usize, nbins: usize) -> Plan {
         self.plan_and_estimate(id, nbins).0
@@ -180,11 +230,7 @@ impl Routing {
             // not change which test of a binary runs first.
             tests.sort_by_key(|&t| (route.times[t], t));
             let took = tests.iter().map(|&t| route.times[t]).sum::<Duration>();
-            let mut args = self.rest.clone();
-            if !args.iter().any(|a| a == "--exact") {
-                args.push("--exact".to_owned());
-            }
-            args.extend(tests.iter().map(|&t| route.tests[t].clone()));
+            let args = self.exact_args(tests.iter().map(|&t| &route.tests[t]));
             steps.push((
                 took,
                 Step {
@@ -553,6 +599,84 @@ esac
                 args: Some(v(&["--test-threads", "2", "--exact", "t0", "t1"]))
             }])
         );
+    }
+
+    #[test]
+    fn the_quick_tests_can_catch_a_mutant_or_leave_it_to_the_original_plan() {
+        use crate::exec::{Pool, Ran, run_embedded};
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = crate::tmpdir::RunTmp::create().unwrap();
+        let script = tmp.path().join("test-binary");
+        std::fs::write(
+            &script,
+            r#"#!/bin/sh
+case "$*" in
+    '--exact t0')
+        case "$CARGO_SCHEMATA_MUTANT" in
+            1) exit 1;;
+            3) exec sleep 20;;
+        esac;;
+    '--exact t0 t1') touch "full-$CARGO_SCHEMATA_MUTANT"; exit 1;;
+esac
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let bin = TestBinary {
+            path: script.to_str().unwrap().to_owned(),
+            cwd: tmp.path().to_str().unwrap().to_owned(),
+            env: Vec::new(),
+            package: "p".into(),
+            target: "t".into(),
+        };
+        let tests = Tests {
+            bin_args: &[],
+            tmp_root: tmp.path(),
+            early_kill: true,
+            test_threads: None,
+        };
+        let mut r = routing(true, 10);
+        r.rest.clear();
+        r.reach = (1..=3).map(|id| (id, vec![vec![0, 1]])).collect();
+        r.times_mut()[0] = Duration::from_millis(5);
+        r.times_mut()[1] = Duration::from_secs(12);
+        let pool = Pool {
+            jobs: 2,
+            timeout: Duration::from_secs(15),
+            routed_floor: Some(Duration::from_secs(10)),
+            routing: Some(&r),
+        };
+        let run = |ids: &[usize], pool: &Pool| {
+            run_embedded(
+                &tests,
+                &tests,
+                std::slice::from_ref(&bin),
+                ids,
+                pool,
+                &|_, _, _| {},
+                &|_| {},
+            )
+            .unwrap()
+            .into_iter()
+            .map(|(_, ran, _)| ran)
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(run(&[1, 2, 3], &pool), [Ran::Caught; 3]);
+        assert!(!tmp.path().join("full-1").exists());
+        assert!(tmp.path().join("full-2").exists());
+        assert!(tmp.path().join("full-3").exists());
+        assert_eq!(
+            run(
+                &[1],
+                &Pool {
+                    routed_floor: None,
+                    ..pool
+                }
+            ),
+            [Ran::Caught]
+        );
+        assert!(tmp.path().join("full-1").exists());
     }
 
     #[test]
