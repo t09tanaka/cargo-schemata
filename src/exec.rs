@@ -12,7 +12,7 @@ use anyhow::{Context, Result};
 use crate::interrupt;
 use crate::prepare::{MUTANT_ENV, TestBinary};
 use crate::proc::{Sink, run_group};
-use crate::rewrite::TRACE_ENV;
+use crate::rewrite::{TEST_HINTS_ENV, TRACE_ENV};
 use crate::route::{Plan, Routing};
 
 /// The least time a mutant gets, as in cargo-mutants 27.1.0.
@@ -203,6 +203,7 @@ impl Tests<'_> {
             .current_dir(&bin.cwd)
             .env_remove(MUTANT_ENV)
             .env_remove(TRACE_ENV)
+            .env_remove(TEST_HINTS_ENV)
             .envs(
                 self.test_threads
                     .map(|n| ("RUST_TEST_THREADS", n.to_string())),
@@ -344,11 +345,13 @@ pub enum Baseline {
 impl Tests<'_> {
     /// Run every binary without a mutant. They have to pass. With `trace`, the
     /// ids of the mutants the tests reach are appended to that file.
+    /// With `hint_dir`, also collect test-name hints in a file per binary.
     pub fn baseline(
         &self,
         bins: &[TestBinary],
         limit: Option<Duration>,
         trace: Option<&Path>,
+        hint_dir: Option<&Path>,
     ) -> Result<Baseline> {
         let tmp = self.tmp("baseline")?;
         let start = Instant::now();
@@ -358,11 +361,11 @@ impl Tests<'_> {
             let log = tmp.join(format!("baseline-{n}.log"));
             let left = limit.map(|t| t.saturating_sub(start.elapsed()));
             let began = Instant::now();
-            let fin = run_group(
-                &mut self.command(bin, self.bin_args, None, trace, &tmp),
-                left,
-                &Sink::File(log.clone()),
-            )?;
+            let mut command = self.command(bin, self.bin_args, None, trace, &tmp);
+            if let Some(path) = hint_dir {
+                command.env(TEST_HINTS_ENV, path.join(format!("bin-{n}.tsv")));
+            }
+            let fin = run_group(&mut command, left, &Sink::File(log.clone()))?;
             let name = format!("{} ({})", bin.target, bin.package);
             match fin.status {
                 None => return Ok(Baseline::TimedOut(name)),
@@ -1017,7 +1020,7 @@ mod tests {
             early_kill: false,
             test_threads: None,
         };
-        match tests.baseline(&[bin], None, None).unwrap() {
+        match tests.baseline(&[bin], None, None, None).unwrap() {
             Baseline::Failed { log_tail, binary } => {
                 assert_eq!(log_tail, "one\ntwo");
                 assert_eq!(binary, "t (p)");
@@ -1032,7 +1035,7 @@ mod tests {
             test_threads: None,
         };
         assert!(matches!(
-            tests.baseline(&[bin], None, None).unwrap(),
+            tests.baseline(&[bin], None, None, None).unwrap(),
             Baseline::Passed { .. }
         ));
     }

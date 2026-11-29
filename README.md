@@ -65,6 +65,7 @@ static initializers are listed like any other code.
 | `-j`, `--jobs <n>`           | How many test processes run at a time. Default: `CARGO_SCHEMATA_JOBS` if set, else a quarter of the threads this run may use, at least 1 and at most 4 (see "Jobs and threads") |
 | `--standalone-jobs <n>`      | Build and test up to 4 standalone mutants concurrently in separate directories. Defaults to 1 and respects the available thread budget |
 | `--no-routing`               | Run every test for every mutant, and do not end a run at the first failed test (see "Routing") |
+| `--probe-before-trace`       | Try short tests for embedded mutants before tracing (see "Routing") |
 | `-t`, `--timeout <secs>`     | What one mutant's tests may take. Default: five times the time of the tests without a mutant, at least 20 seconds. With routing and two or more jobs, a first run is given up sooner and run again alone with this limit (see "Time limits") |
 | `-o`, `--output <dir>`       | Where `report.json` and the `*.txt` lists are written. Default: `schemata.out`           |
 | `-f`, `--file <glob>`        | Examine only files matching a glob; may be repeated. A glob with a `/` matches the whole path, one without matches a file or directory name anywhere |
@@ -337,6 +338,15 @@ file). Without the variable the module costs what it did.
    terminal says so (`missed (not reached by any test)`).
 5. A mutant the baseline reaches but no test reaches alone (state that an
    earlier test set up) gets all the tests, the quickest binary first.
+
+With `--probe-before-trace`, the baseline also records which named test threads
+reached each mutant. Short runs try those tests and then whole test binaries,
+using the quickest binaries first. Each failure catches its mutant immediately.
+Other mutants go through normal routing. If the short runs catch every embedded
+mutant, the isolated traces are skipped. The probes have a total time budget
+and can add work when many mutants reach the normal routing stage. The option
+requires routing and an automatic timeout, and uses binaries with standard
+libtest output.
 
 For an expensive route, the first pass can start with a group of tests that
 reached the mutant and finished quickly in isolation. A failure catches the
