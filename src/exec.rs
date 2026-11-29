@@ -64,10 +64,13 @@ pub const JOBS_VAR: &str = "CARGO_SCHEMATA_JOBS";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Parallelism {
     pub jobs: usize,
-    /// `RUST_TEST_THREADS` for every test process: the user's
+    /// `RUST_TEST_THREADS` for concurrent mutant jobs: the user's
     /// `--test-threads`, else the share divided by the jobs (at least 1), so
     /// that jobs x threads stays within the share.
     pub test_threads: usize,
+    /// Threads for the baseline and mutants that run one at a time: the
+    /// user's `--test-threads`, else the whole share.
+    pub solo_test_threads: usize,
     /// Jobs were given (`--jobs` or [`JOBS_VAR`]) and jobs x threads is more
     /// than the share.
     pub over_share: bool,
@@ -138,6 +141,7 @@ pub fn parallelism(
     Ok(Parallelism {
         jobs,
         test_threads,
+        solo_test_threads: user_threads.unwrap_or(share),
         over_share: given.is_some() && jobs * test_threads > share,
         share,
         trace_threads,
@@ -463,10 +467,11 @@ impl Pool<'_> {
 /// With two or more jobs a mutant that reaches its limit may only be slow
 /// because of the load, or (with routing) because the limit of that first run
 /// was made from the time of its own tests: it is run again alone at the end,
-/// with `timeout`, and takes the status of that second run. `done` is called
-/// once per mutant, with its final status.
+/// with `timeout` and the threads in `solo_tests`, and takes the status of that
+/// second run. `done` is called once per mutant, with its final status.
 pub fn run_embedded(
     tests: &Tests,
+    solo_tests: &Tests,
     bins: &[TestBinary],
     ids: &[usize],
     pool: &Pool,
@@ -516,7 +521,7 @@ pub fn run_embedded(
             rerun_note(Rerun { count: slow.len() });
         }
         for id in slow {
-            let (ran, took) = run_one(tests, bins, pool, id, "0", Pass::Alone)?;
+            let (ran, took) = run_one(solo_tests, bins, pool, id, "0", Pass::Alone)?;
             done(id, ran, took);
             if let Some(r) = results.iter_mut().find(|r| r.0 == id) {
                 *r = (id, ran, took);
@@ -606,6 +611,15 @@ mod tests {
         // 8 threads: 2 mutant jobs of 4, but 8 trace processes of 1.
         assert_eq!(trace(None, None, 8, &[]), (8, 1));
         assert_eq!(trace(None, None, 64, &[("RUST_TEST_THREADS", "6")]), (6, 1));
+    }
+
+    #[test]
+    fn serial_runs_use_the_whole_share_unless_threads_were_requested() {
+        let env = env(&[("RUST_TEST_THREADS", "5")]);
+        let p = parallelism(Some(2), None, 16, &env).unwrap();
+        assert_eq!((p.test_threads, p.solo_test_threads), (2, 5));
+        let p = parallelism(Some(2), Some(3), 16, &env).unwrap();
+        assert_eq!((p.test_threads, p.solo_test_threads), (3, 3));
     }
 
     #[test]
@@ -1003,20 +1017,25 @@ mod tests {
     #[test]
     fn jobs_split_the_mutants_and_timeouts_are_run_again_alone() {
         let s = Scratch::new("pool");
-        // mutant 2 is slow only while another run is going on: the marker says whether it ran before
-        let script = "case \"$CARGO_SCHEMATA_MUTANT\" in 1) exit 1;; 2) if [ -e seen2 ]; then exit 0; else touch seen2; sleep 30; fi;; *) exit 0;; esac";
+        // Mutant 2 passes only when its retry gets the full thread budget.
+        let script = "case \"$CARGO_SCHEMATA_MUTANT\" in 1) exit 1;; 2) if [ \"$RUST_TEST_THREADS\" = 4 ]; then exit 0; else sleep 30; fi;; *) exit 0;; esac";
         let (mut bin, args) = sh(script);
         bin.cwd = s.0.to_string_lossy().into_owned();
         let tests = Tests {
             bin_args: &args,
             tmp_root: &s.0.join("tmp"),
             early_kill: false,
-            test_threads: None,
+            test_threads: Some(2),
+        };
+        let solo_tests = Tests {
+            test_threads: Some(4),
+            ..tests
         };
         let seen = Mutex::new(Vec::new());
         let reruns = AtomicUsize::new(0);
         let out = run_embedded(
             &tests,
+            &solo_tests,
             &[bin],
             &[0, 1, 2, 3],
             &Pool {
@@ -1074,8 +1093,16 @@ mod tests {
             routed_floor: None,
             routing: None,
         };
-        let results =
-            run_embedded(&tests, &[bin], &[1, 2, 3, 4], &pool, &|_, _, _| {}, &|_| {}).unwrap();
+        let results = run_embedded(
+            &tests,
+            &tests,
+            &[bin],
+            &[1, 2, 3, 4],
+            &pool,
+            &|_, _, _| {},
+            &|_| {},
+        )
+        .unwrap();
         let ran: Vec<Ran> = results.iter().map(|r| r.1).collect();
         assert_eq!(ran, [Ran::Caught, Ran::Missed, Ran::Caught, Ran::Caught]);
         // caught long before the slow test would have ended
