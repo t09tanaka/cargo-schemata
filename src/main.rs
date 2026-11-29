@@ -655,6 +655,9 @@ fn run_tests(args: &Args) -> Result<i32> {
                     timeout,
                 )? {
                     route::TraceResult::Routing(tr) => {
+                        if tr.budget_exhausted {
+                            say("trace budget reached; unfinished binaries run whole".to_owned());
+                        }
                         say(format!(
                             "traced: {} tests run alone, {} binar(ies) run whole, {} worker(s) ({:.1}s)",
                             tr.tests,

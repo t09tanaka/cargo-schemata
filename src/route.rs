@@ -10,7 +10,8 @@
 //! (state set up by an earlier test) gets every test; a binary whose tests do
 //! not all pass alone, or whose output is not libtest's, is always run whole;
 //! so is a binary when most of its tests reach the mutant, or when the list of
-//! names would be too long; tracing is given up when it takes too long.
+//! names would be too long. When tracing runs out of time, only binaries with
+//! complete traces are routed.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -215,11 +216,12 @@ pub struct Traced {
     pub routing: Routing,
     pub tests: usize,
     pub whole_binaries: usize,
+    pub budget_exhausted: bool,
 }
 
 pub enum TraceResult {
     Routing(Traced),
-    /// It took longer than the budget; the elapsed time.
+    /// The budget ran out before any binary with tests was fully traced.
     GaveUp(Duration),
 }
 
@@ -248,7 +250,12 @@ pub fn trace(
     timeout: Duration,
 ) -> Result<TraceResult> {
     let start = Instant::now();
+    let left = || budget.saturating_sub(start.elapsed());
     let split = split_libtest_args(tests.bin_args);
+    let mut exact_args = split.rest.clone();
+    if !exact_args.iter().any(|a| a == "--exact") {
+        exact_args.push("--exact".to_owned());
+    }
     let dir: PathBuf = tests.tmp_root.join("trace");
     std::fs::create_dir_all(&dir)?;
     let tmp = tests.tmp("list")?;
@@ -257,12 +264,12 @@ pub fn trace(
     for (n, bin) in bins.iter().enumerate() {
         let mut traced = baseline.libtest.get(n).copied().unwrap_or(false);
         let mut names = Vec::new();
-        if traced {
+        if traced && !left().is_zero() {
             let mut args = tests.bin_args.to_vec();
             args.push("--list".to_owned());
             let fin = run_group(
                 &mut tests.command(bin, &args, None, None, &tmp),
-                Some(timeout),
+                Some(timeout.min(left())),
                 &Sink::Capture,
             )?;
             match fin.status {
@@ -271,6 +278,8 @@ pub fn trace(
                 }
                 _ => traced = false,
             }
+        } else {
+            traced = false;
         }
         routes.push(BinRoute {
             traced,
@@ -287,7 +296,7 @@ pub fn trace(
         .flat_map(|(b, r)| (0..r.tests.len()).map(move |t| (b, t)))
         .collect();
     let broken: Vec<AtomicBool> = routes.iter().map(|_| AtomicBool::new(false)).collect();
-    // Microseconds each run took, in the order of `work`.
+    // Microseconds each successful run took, or zero for unfinished tests.
     let micros: Vec<AtomicU64> = work.iter().map(|_| AtomicU64::new(0)).collect();
     let over = AtomicBool::new(false);
     let next = AtomicUsize::new(0);
@@ -295,40 +304,48 @@ pub fn trace(
     let file = |b: usize, t: usize| dir.join(format!("{b}-{t}.txt"));
     std::thread::scope(|scope| {
         for worker in 0..workers.min(work.len()).max(1) {
-            let (routes, broken, over, next, error, work, file, micros) = (
-                &routes, &broken, &over, &next, &error, &work, &file, &micros,
+            let (routes, broken, over, next, error, work, file, micros, left) = (
+                &routes, &broken, &over, &next, &error, &work, &file, &micros, &left,
             );
-            let rest = &split.rest;
+            let exact_args = &exact_args;
             scope.spawn(move || {
                 let job = format!("trace-{worker}");
                 loop {
                     if over.load(Ordering::Relaxed) {
                         break;
                     }
-                    if start.elapsed() > budget {
+                    if left().is_zero() {
                         over.store(true, Ordering::Relaxed);
                         break;
                     }
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(&(b, t)) = work.get(i) else { break };
+                    if broken[b].load(Ordering::Relaxed) {
+                        continue;
+                    }
                     let one = || -> Result<bool> {
                         let tmp = tests.tmp(&job)?;
-                        let mut args = rest.clone();
-                        if !args.iter().any(|a| a == "--exact") {
-                            args.push("--exact".to_owned());
-                        }
+                        let mut args = exact_args.clone();
                         args.push(routes[b].tests[t].clone());
                         let path = file(b, t);
-                        let _ = std::fs::remove_file(&path);
                         let began = Instant::now();
+                        let remaining = left();
+                        if remaining.is_zero() {
+                            over.store(true, Ordering::Relaxed);
+                            return Ok(false);
+                        }
                         let fin = run_group(
                             &mut tests.command(&bins[b], &args, None, Some(&path), &tmp),
-                            Some(timeout),
+                            Some(timeout.min(remaining)),
                             &Sink::Null,
                         )?;
-                        let took = u64::try_from(began.elapsed().as_micros()).unwrap_or(u64::MAX);
-                        micros[i].store(took, Ordering::Relaxed);
-                        Ok(fin.status.is_some_and(|s| s.success()))
+                        let passed = fin.status.is_some_and(|s| s.success());
+                        if passed {
+                            let took =
+                                u64::try_from(began.elapsed().as_micros()).unwrap_or(u64::MAX);
+                            micros[i].store(took.max(1), Ordering::Relaxed);
+                        }
+                        Ok(passed)
                     };
                     match one() {
                         Ok(true) => {}
@@ -345,9 +362,7 @@ pub fn trace(
     if let Some(e) = error.into_inner().expect("error") {
         return Err(e);
     }
-    if start.elapsed() > budget || over.load(Ordering::Relaxed) {
-        return Ok(TraceResult::GaveUp(start.elapsed()));
-    }
+    let budget_exhausted = left().is_zero() || over.load(Ordering::Relaxed);
 
     for (&(b, t), took) in work.iter().zip(&micros) {
         routes[b].times[t] = Duration::from_micros(took.load(Ordering::Relaxed));
@@ -355,7 +370,7 @@ pub fn trace(
     let mut reach: HashMap<usize, Vec<Vec<usize>>> = HashMap::new();
     let mut count = 0;
     for (b, route) in routes.iter_mut().enumerate() {
-        if broken[b].load(Ordering::Relaxed) {
+        if route.times.contains(&Duration::ZERO) {
             route.traced = false;
         }
         if !route.traced {
@@ -363,13 +378,16 @@ pub fn trace(
         }
         count += route.tests.len();
         for t in 0..route.tests.len() {
-            for id in read_trace(&file(b, t)) {
+            for id in read_trace(&file(b, t)).intersection(&global).copied() {
                 reach
                     .entry(id)
                     .or_insert_with(|| vec![Vec::new(); bins.len()])[b]
                     .push(t);
             }
         }
+    }
+    if count == 0 && budget_exhausted {
+        return Ok(TraceResult::GaveUp(start.elapsed()));
     }
     let whole_binaries = routes.iter().filter(|r| !r.traced).count();
     Ok(TraceResult::Routing(Traced {
@@ -381,6 +399,7 @@ pub fn trace(
         },
         tests: count,
         whole_binaries,
+        budget_exhausted,
     }))
 }
 
@@ -438,6 +457,67 @@ mod tests {
             trace_budget(Duration::from_secs(8)),
             Duration::from_secs(80)
         );
+    }
+
+    #[test]
+    fn the_trace_deadline_keeps_completed_binaries_only() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = crate::tmpdir::RunTmp::create().unwrap();
+        let script = tmp.path().join("test-binary");
+        std::fs::write(
+            &script,
+            r#"#!/bin/sh
+case "$*" in
+    --list) printf 'a: test\nb: test\n';;
+    '--exact a')
+        if [ "$SLOW_BINARY" = 1 ]; then exec sleep 20; fi
+        echo 7 >> "$CARGO_SCHEMATA_TRACE";;
+esac
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let bin = |slow: &str| TestBinary {
+            path: script.to_str().unwrap().to_owned(),
+            cwd: tmp.path().to_str().unwrap().to_owned(),
+            env: vec![("SLOW_BINARY".into(), slow.into())],
+            package: "p".into(),
+            target: slow.into(),
+        };
+        let tests = Tests {
+            bin_args: &[],
+            tmp_root: tmp.path(),
+            early_kill: false,
+            test_threads: None,
+        };
+        let start = Instant::now();
+        let TraceResult::Routing(traced) = trace(
+            &tests,
+            &[bin("0"), bin("1")],
+            &BaselineRun {
+                libtest: &[true, true],
+                took: &[Duration::ZERO; 2],
+            },
+            [7].into(),
+            1,
+            Duration::from_secs(2),
+            Duration::from_secs(30),
+        )
+        .unwrap() else {
+            panic!("the fast binary finished tracing");
+        };
+        assert!(start.elapsed() < Duration::from_secs(10));
+        assert!(traced.budget_exhausted);
+        assert_eq!((traced.tests, traced.whole_binaries), (2, 1));
+        let Plan::Steps(steps) = traced.routing.plan(7, 2) else {
+            panic!("the traced test reached the mutant");
+        };
+        assert!(steps.contains(&Step {
+            bin: 0,
+            args: Some(v(&["--exact", "a"]))
+        }));
+        assert!(steps.contains(&Step { bin: 1, args: None }));
     }
 
     impl Routing {

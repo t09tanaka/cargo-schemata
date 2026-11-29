@@ -346,8 +346,9 @@ process which inherits stdout and prints such a line itself (a test of a test
 runner, say) ends the mutant early as *caught*, though no test of the crate
 failed. With `--no-routing` nothing is watched, so this cannot happen there.
 
-Limits: tracing is given up, with one line on stderr, when it takes more than
-ten times the baseline (at least a minute); a binary whose output is not
+Limits: after ten times the baseline (at least a minute), tracing stops and
+keeps the results of binaries that finished. A binary whose trace did not
+finish, whose output is not
 libtest's (`harness = false` with its own `main`) or whose tests do not all
 pass alone is always run whole; so is a binary when 80% or more of its tests
 reach the mutant, or when the names would make a command line longer than 32 KiB.
