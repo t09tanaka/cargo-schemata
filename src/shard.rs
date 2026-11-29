@@ -113,12 +113,13 @@ impl Sharding {
 /// For each mutant of the list, whether it is built one at a time: what
 /// [`Sharding::owners`] takes.
 pub fn alone(mutants: &[Mutant]) -> Vec<bool> {
-    mutants
-        .iter()
-        // Keep the existing shard assignments for field deletions. Some
-        // still fall back to single builds, which can dominate a shard.
-        .map(|m| m.genre == Genre::StructField || placement(m) == Placement::Single)
-        .collect()
+    mutants.iter().map(counts_as_standalone).collect()
+}
+
+pub fn counts_as_standalone(mutant: &Mutant) -> bool {
+    // Keep the existing shard assignments for field deletions. Some
+    // still fall back to single builds, which can dominate a shard.
+    mutant.genre == Genre::StructField || placement(mutant) == Placement::Single
 }
 
 #[cfg(test)]
