@@ -335,6 +335,12 @@ file). Without the variable the module costs what it did.
 5. A mutant the baseline reaches but no test reaches alone (state that an
    earlier test set up) gets all the tests, the quickest binary first.
 
+For an expensive route, the first pass can start with a group of tests that
+reached the mutant and finished quickly in isolation. A failure catches the
+mutant. If the group passes or takes more than a second, the original route
+gets its usual time limit in a fresh temporary directory. An explicit
+`--timeout` uses the original route immediately.
+
 When a failed test is reported (`test <name> ... FAILED`), the processes of the
 mutant are killed and the mutant is *caught*; libtest decides, so `should_panic`
 and `catch_unwind` are handled. This is not done when the arguments change the

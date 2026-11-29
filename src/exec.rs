@@ -412,9 +412,32 @@ fn run_one(
         None => tests.run(bins, Some(id), job, Some(limit)),
         Some(Plan::Unreached) => Ok((Ran::Unreached, Duration::ZERO)),
         Some(Plan::Steps(steps)) => {
+            let mut probe_time = Duration::ZERO;
+            if pass == Pass::First
+                && pool.routed_floor.is_some()
+                && tests.early_kill
+                && estimate.is_some_and(|duration| duration >= Duration::from_secs(10))
+                && let Some(step) = pool.routing.and_then(|routing| routing.quick_step(id))
+            {
+                let (ran, took) = tests.run_steps(
+                    bins,
+                    &[step],
+                    Some(id),
+                    job,
+                    Some(Duration::from_secs(1)),
+                    false,
+                )?;
+                if ran == Ran::Caught {
+                    return Ok((ran, took));
+                }
+                // Only failures decide anything in the quick pass. Give the
+                // original plan its full limit with a fresh TMPDIR.
+                probe_time = took;
+            }
             // A first run of several jobs that reaches its limit is run again.
             let decides = pass == Pass::Alone || pool.jobs < 2;
-            tests.run_steps(bins, &steps, Some(id), job, Some(limit), decides)
+            let (ran, took) = tests.run_steps(bins, &steps, Some(id), job, Some(limit), decides)?;
+            Ok((ran, probe_time + took))
         }
     }
 }
