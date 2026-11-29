@@ -773,12 +773,18 @@ fn run_tests(args: &Args) -> Result<i32> {
                 );
             }
             let mutants: Vec<&Mutant> = prepared.single_ids.iter().map(|id| by_id[id]).collect();
+            let order = if tests.early_kill && explicit.is_none() && libtest.iter().all(|&l| l) {
+                standalone::TestOrder::new(&prepared.test_binaries, &took_each)
+            } else {
+                None
+            };
             results.extend(standalone::run(
                 prepared.builder,
                 &mutants,
                 &solo_tests,
                 standalone,
                 timeout,
+                order.as_ref(),
                 &|result, took| line(result.id, result.status.word(), took),
             )?);
         }
