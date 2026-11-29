@@ -513,25 +513,15 @@ pub fn prepare(
     sync_tree(&root, &work, std::slice::from_ref(&target_dir), &initial)?;
     let copy_and_rewrite = t_start.elapsed();
 
-    // 2. check, drop what does not compile, build
+    // 2. build, dropping any mutants that do not compile
     let t_embedded = Instant::now();
     let mut removed: BTreeMap<usize, Cause> = BTreeMap::new();
-    let mut phase = Phase::Check;
     let mut budget_exhausted = false;
     let artifacts = loop {
-        // The full build already checks the original sources. Without
-        // embedded mutants there are no generated diagnostics to narrow down.
-        if active.is_empty() {
-            phase = Phase::Build;
-        }
-        let (run, rendered) = emb.build(&active, phase)?;
+        let (run, rendered) = emb.build(&active, Phase::Build)?;
         if run.errors.is_empty() {
             if !run.success {
                 bail!("cargo failed without a diagnostic:\n{}", tail(&run.stderr));
-            }
-            if phase == Phase::Check {
-                phase = Phase::Build;
-                continue;
             }
             break run.artifacts;
         }
@@ -568,7 +558,14 @@ pub fn prepare(
             if cands.len() == 1 {
                 kill.insert(cands[0], sig);
             } else {
-                match emb.bisect(&active, cands, &sig, scope.as_ref(), phase)? {
+                // Non-exhaustive matches are diagnosed during type checking,
+                // so their scoped probes do not need to generate code.
+                let probe = if scope.is_some() {
+                    Phase::Check
+                } else {
+                    Phase::Build
+                };
+                match emb.bisect(&active, cands, &sig, scope.as_ref(), probe)? {
                     Some(id) => {
                         kill.insert(id, sig);
                     }
@@ -589,7 +586,6 @@ pub fn prepare(
                 removed.insert(id, Cause::Error(sig));
             }
         }
-        phase = Phase::Check;
     };
     let embedded_build = t_embedded.elapsed();
 
