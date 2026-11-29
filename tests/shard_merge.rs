@@ -125,6 +125,21 @@ const LISTS: [&str; 4] = ["caught.txt", "missed.txt", "timeout.txt", "unviable.t
 #[test]
 fn all_parts_merged_are_the_whole_run() {
     let kit = Kit::new("merge");
+    let lib = kit.dir.join("src/lib.rs");
+    let mut source = std::fs::read_to_string(&lib).unwrap();
+    source.push_str(
+        r#"
+
+pub struct Setting {
+    pub value: i32,
+}
+
+pub fn set_value(previous: Setting, value: i32) -> Setting {
+    Setting { value, ..previous }
+}
+"#,
+    );
+    std::fs::write(&lib, source).unwrap();
     let (code, err) = kit.run("whole", &[]);
     assert_eq!(code, 1, "{err}");
     let whole = kit.report("whole");
@@ -142,11 +157,15 @@ fn all_parts_merged_are_the_whole_run() {
         assert_eq!(mutants(&part).len(), total, "{shard}");
         let all = mutants(&part);
         let own: Vec<&&Value> = all.iter().filter(|m| m["status"] != "Pending").collect();
-        // balanced is the default: the mutants built alone (the const fns) are
-        // dealt out in turn first, and the others continue the turn
+        // Balanced gives standalone builds and field deletions the first turn.
         let order = strings(&part["config"]["shard"]["order"]);
         let alone = strings(&part["config"]["shard"]["alone"]);
         assert!(alone.len() >= 2, "{alone:?}");
+        let field = all
+            .iter()
+            .find(|m| m["mutatorName"] == "StructField")
+            .expect("struct update field deletion");
+        assert!(alone.iter().any(|id| *id == field["id"]));
         assert!(alone.iter().all(|id| order.contains(id)), "{alone:?}");
         let (heavy, light): (Vec<&str>, Vec<&str>) = order
             .iter()

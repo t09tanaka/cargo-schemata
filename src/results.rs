@@ -10,8 +10,7 @@ use anyhow::{Context, Result};
 use serde_json::{Value, json};
 
 use crate::mutant::Mutant;
-use crate::rewrite::{Placement, placement};
-use crate::shard::Sharding;
+use crate::shard::{Sharding, counts_as_standalone};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
@@ -151,7 +150,7 @@ pub fn report_json(
         });
         let reason = r.and_then(|r| r.reason.clone());
         order.push(v["id"].as_str().unwrap_or_default().to_owned());
-        if placement(m) == Placement::Single {
+        if shard.is_some() && counts_as_standalone(m) {
             alone.push(v["id"].as_str().unwrap_or_default().to_owned());
         }
         if let Some(reason) = reason {
