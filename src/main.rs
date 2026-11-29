@@ -553,9 +553,8 @@ fn run_tests(args: &Args) -> Result<i32> {
         say("no mutants to run".to_owned());
     } else {
         // A bad `CARGO_SCHEMATA_JOBS` fails before the build.
-        // Every test process, the baseline included, gets the same number of
-        // threads, so the baseline time a mutant's limit is derived from is
-        // that of a run under the same conditions as the mutants' runs.
+        // The baseline and the runs that make a final decision after a
+        // time-out get the same number of threads.
         let par = exec::parallelism_from_env(
             args.jobs.map(|j| j as usize),
             exec::user_test_threads(&split_test_args(&args.test_args).binary),
@@ -590,9 +589,13 @@ fn run_tests(args: &Args) -> Result<i32> {
             early_kill: route_ok && !route::changes_output(&bin_args),
             test_threads: Some(par.test_threads),
         };
+        let solo_tests = Tests {
+            test_threads: Some(par.solo_test_threads),
+            ..tests
+        };
         let trace_file = tmp_root.join("trace-baseline.txt");
         let t = Instant::now();
-        let (baseline, took_each, libtest) = match tests.baseline(
+        let (baseline, took_each, libtest) = match solo_tests.baseline(
             &prepared.test_binaries,
             explicit,
             route_ok.then_some(trace_file.as_path()),
@@ -618,8 +621,9 @@ fn run_tests(args: &Args) -> Result<i32> {
         };
         let timeout = exec::mutant_timeout(baseline, explicit);
         say(format!(
-            "baseline: tests pass in {:.1}s; a mutant gets {}s; {jobs} job(s) of {} test thread(s) ({:.1}s)",
+            "baseline: tests pass in {:.1}s with {} test thread(s); a mutant gets {}s; {jobs} job(s) of {} test thread(s) ({:.1}s)",
             baseline.as_secs_f64(),
+            par.solo_test_threads,
             timeout.as_secs(),
             par.test_threads,
             t.elapsed().as_secs_f64()
@@ -700,6 +704,7 @@ fn run_tests(args: &Args) -> Result<i32> {
         };
         let ran = exec::run_embedded(
             &tests,
+            &solo_tests,
             &prepared.test_binaries,
             &prepared.embedded,
             &pool,
@@ -749,7 +754,7 @@ fn run_tests(args: &Args) -> Result<i32> {
                     reason: Some(why),
                 },
                 Single::Built(bins) => {
-                    let (ran, took) = tests.run(&bins, None, "0", Some(timeout))?;
+                    let (ran, took) = solo_tests.run(&bins, None, "0", Some(timeout))?;
                     MutantResult {
                         id,
                         status: status_of(ran),

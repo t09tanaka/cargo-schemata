@@ -617,6 +617,7 @@ mod tests {
             let reruns = AtomicUsize::new(0);
             let out = run_embedded(
                 &tests,
+                &tests,
                 std::slice::from_ref(&bin),
                 ids,
                 &Pool {

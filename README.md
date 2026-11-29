@@ -269,7 +269,7 @@ What it prints (progress on stdout, or on stderr with `--json`):
 
 ```
 built: 18 mutants in one build, 4 one at a time, 2 unviable (0.8s)
-baseline: tests pass in 1.1s; a mutant gets 3s; 2 job(s) (1.1s)
+baseline: tests pass in 1.1s with 4 test thread(s); a mutant gets 3s; 2 job(s) of 2 test thread(s) (1.1s)
 traced: 12 tests run alone, 0 binar(ies) run whole (0.6s)
 src/lib.rs:5:7: replace + with - in add ... caught in 0.0s
 src/lib.rs:10:7: replace * with + in twice ... missed in 0.0s
@@ -380,15 +380,15 @@ integer (`NEXTEST_TEST_THREADS=num-cpus`) are skipped.
 
 The jobs are `--jobs`, else `CARGO_SCHEMATA_JOBS` (a positive integer; empty
 counts as unset; anything else exits with 2), else a quarter of the share, at
-least 1 and at most 4. Every test process, the baseline included, is started
-with `RUST_TEST_THREADS` = share / jobs (at least 1), so jobs x threads stays
-within the share. A `--test-threads N` after the second `--` is used instead:
+least 1 and at most 4. Concurrent mutant jobs each get `RUST_TEST_THREADS`
+= share / jobs (at least 1), so jobs x threads stays within the share.
+The baseline, time-out retries, and mutants built one at a time get the
+whole share. A `--test-threads N` after the second `--` is used instead:
 every process gets N threads, and without `--jobs` and `CARGO_SCHEMATA_JOBS`
 the jobs are share / N (at least 1, at most 4). When `--jobs` or
 `CARGO_SCHEMATA_JOBS` makes jobs x threads more than the share, a warning is
-printed and the run goes on. The baseline runs with the same thread count as
-the mutants, so the limit derived from it (see below) is that of the same
-conditions; nothing is skipped and no limit is raised for it.
+printed and the run goes on. The baseline uses the same thread count as
+the time-out retries, which make the final decision.
 
 Tracing (see Routing) runs each test alone, so a trace process is started with
 `RUST_TEST_THREADS=1` (or the user's `--test-threads N`), and share / that many
