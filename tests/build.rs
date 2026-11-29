@@ -90,18 +90,19 @@ fn a_build_with_only_standalone_mutants_skips_the_redundant_check() {
 }
 
 #[test]
-fn baseline_probes_skip_tracing_only_when_they_catch_every_embedded_mutant() {
+fn baseline_probes_skip_tracing_when_they_catch_every_reached_mutant() {
     let dir = copy_fixture("build_kit");
     let _cleanup = Built {
         dir: dir.clone(),
         report: Value::Null,
     };
-    let run = |output: &str, args: &[&str]| {
+    let run = |output: &str, args: &[&str], test_args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_cargo-schemata"))
             .current_dir(&dir)
             .args(["schemata", "-j", "2", "-o", output])
             .args(args)
             .args(["--", "--lib", "--test", "behavior"])
+            .args(test_args)
             .env_remove("CARGO_TARGET_DIR")
             .env_remove("CARGO_ENCODED_RUSTFLAGS")
             .env_remove("RUSTFLAGS")
@@ -116,6 +117,7 @@ fn baseline_probes_skip_tracing_only_when_they_catch_every_embedded_mutant() {
             "--re",
             "delete field a from struct Cfg",
         ],
+        &[],
     );
     let stdout = String::from_utf8_lossy(&caught.stdout);
     assert!(
@@ -126,11 +128,27 @@ fn baseline_probes_skip_tracing_only_when_they_catch_every_embedded_mutant() {
     assert!(stdout.contains("baseline probe: caught 1/1"), "{stdout}");
     assert!(!stdout.contains("traced:"), "{stdout}");
 
-    let probe = run("probe", &["--probe-before-trace"]);
+    let selection = ["--", "cfg_keeps_a", "--exact"];
+    let mutants = "delete field a from struct Cfg|replace limit -> usize with 0";
+    let unreached = run(
+        "unreached",
+        &["--probe-before-trace", "--re", mutants],
+        &selection,
+    );
+    let stdout = String::from_utf8_lossy(&unreached.stdout);
+    assert_eq!(unreached.status.code(), Some(1), "{stdout}");
+    assert!(stdout.contains("baseline probe: caught 1/2"), "{stdout}");
+    assert!(!stdout.contains("traced:"), "{stdout}");
+    assert!(
+        stdout.contains("missed (not reached by any test)"),
+        "{stdout}"
+    );
+
+    let probe = run("probe", &["--probe-before-trace"], &[]);
     let stdout = String::from_utf8_lossy(&probe.stdout);
     assert!(stdout.contains("baseline probe: caught"), "{stdout}");
     assert!(stdout.contains("traced:"), "{stdout}");
-    let ordinary = run("ordinary", &[]);
+    let ordinary = run("ordinary", &[], &[]);
     assert_eq!(probe.status.code(), ordinary.status.code());
     for status in ["caught", "missed", "timeout", "unviable"] {
         let list = format!("{status}.txt");

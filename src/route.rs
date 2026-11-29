@@ -138,6 +138,15 @@ pub struct Routing {
 }
 
 impl Routing {
+    pub fn baseline_only(global: HashSet<usize>) -> Self {
+        Self {
+            bins: Vec::new(),
+            rest: Vec::new(),
+            global,
+            reach: HashMap::new(),
+        }
+    }
+
     fn exact_args<'a>(&self, names: impl IntoIterator<Item = &'a String>) -> Vec<String> {
         let mut args = self.rest.clone();
         if !args.iter().any(|a| a == "--exact") {

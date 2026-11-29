@@ -344,8 +344,8 @@ reached each mutant. Short runs try individual tests, groups of quick tests,
 then whole test binaries, using the quickest binaries first. If a few mutants
 remain, the runner uses the remaining budget to give their named tests more
 time. Each failure catches its mutant immediately. Other mutants go through
-normal routing. If the probes catch every embedded mutant, the isolated traces
-are skipped. The probes have a total time budget
+normal routing. If the probes catch every embedded mutant reached by the
+baseline, the isolated traces are skipped. The probes have a total time budget
 and can add work when many mutants reach the normal routing stage. The option
 requires routing and an automatic timeout, and uses binaries with standard
 libtest output.

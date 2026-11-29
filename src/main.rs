@@ -694,6 +694,11 @@ fn run_tests(args: &Args) -> Result<i32> {
                 say("routing off: the tests of the baseline reached no mutant, so nothing was recorded"
                     .to_owned());
                 None
+            } else if hint_dir.is_some() && prepared.embedded.iter().all(|id| !global.contains(id))
+            {
+                // Probes caught every reached mutant. The baseline already
+                // tells us how to report the remaining mutants.
+                Some(route::Routing::baseline_only(global))
             } else {
                 // A trace process runs one test, so it gets its own thread
                 // count, and the share is spread over more of them.
