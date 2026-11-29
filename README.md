@@ -234,10 +234,11 @@ Every target's root file gets a small module, `__schemata`, that reads
 - a deleted field in a run-time struct update switches between the original
   struct expression and the same expression with the field removed.
 
-`cargo check --tests` then finds the mutants that do not compile; their error spans are mapped to
-the mutant that produced them (bisecting when a span maps to none; a non-exhaustive `match`, which
-rustc reports at its scrutinee, among the deleted arms of that `match`, and only an error pointing into it counts as the same error), those mutants are taken out,
-and the rest is built once with `cargo test --no-run`. Mutants whose failure may come from the
+`cargo test --no-run` builds the tests. If a mutant does not compile, the error span
+identifies it, and the build is retried with that mutant removed. When the span
+does not identify a single mutant, the candidates are narrowed by bisection.
+Probes for a non-exhaustive `match` use `cargo check --tests` and match only
+errors pointing into that same `match`. Mutants whose failure may come from the
 switch itself (type mismatches and the like) and mutants that cannot be switched (const contexts
 and let-chain `&&`, for example) are built one at a time. For `--build-only`,
 these builds use `<target dir>/schemata/single-work` so the embedded test
