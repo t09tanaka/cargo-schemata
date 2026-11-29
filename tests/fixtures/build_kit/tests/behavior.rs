@@ -11,6 +11,11 @@ fn limit_is_five() {
 }
 
 #[test]
+fn limit_is_positive() {
+    assert!(limit() > 0);
+}
+
+#[test]
 fn both_needs_everything() {
     assert!(both(Some(2), true));
     assert!(!both(Some(1), true));
