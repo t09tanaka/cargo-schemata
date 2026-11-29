@@ -340,10 +340,12 @@ file). Without the variable the module costs what it did.
    earlier test set up) gets all the tests, the quickest binary first.
 
 With `--probe-before-trace`, the baseline also records which named test threads
-reached each mutant. Short runs try those tests and then whole test binaries,
-using the quickest binaries first. Each failure catches its mutant immediately.
-Other mutants go through normal routing. If the short runs catch every embedded
-mutant, the isolated traces are skipped. The probes have a total time budget
+reached each mutant. Short runs try individual tests, groups of quick tests,
+then whole test binaries, using the quickest binaries first. If a few mutants
+remain, the runner uses the remaining budget to give their named tests more
+time. Each failure catches its mutant immediately. Other mutants go through
+normal routing. If the probes catch every embedded mutant, the isolated traces
+are skipped. The probes have a total time budget
 and can add work when many mutants reach the normal routing stage. The option
 requires routing and an automatic timeout, and uses binaries with standard
 libtest output.

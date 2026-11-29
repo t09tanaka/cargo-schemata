@@ -84,68 +84,116 @@ pub fn run(
     if !exact_args.iter().any(|v| v == "--exact") {
         exact_args.push("--exact".into());
     }
-    let next = AtomicUsize::new(0);
-    std::thread::scope(|scope| -> Result<_> {
-        let mut workers = Vec::new();
-        for i in 0..jobs.min(ids.len()) {
-            let next = &next;
-            let candidates = &candidates;
-            let order = &order;
-            let exact_args = &exact_args;
-            workers.push(scope.spawn(move || -> Result<_> {
-                let mut found = Vec::new();
-                let job = format!("probe-{i}");
-                while let Some(&id) = ids.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    if started.elapsed() >= budget {
-                        break;
-                    }
-                    let mutant_start = Instant::now();
-                    let named =
-                        candidates
-                            .get(&id)
-                            .into_iter()
-                            .flatten()
-                            .take(6)
-                            .map(|(_, bin, name)| {
-                                let mut args = exact_args.clone();
-                                args.push(name.clone());
-                                (
-                                    Step {
-                                        bin: *bin,
-                                        args: Some(args),
-                                    },
-                                    Duration::from_millis(250),
-                                )
+    let try_ids =
+        |ids: &[usize], rescue: bool| -> Result<HashMap<usize, Duration>> {
+            let next = AtomicUsize::new(0);
+            std::thread::scope(|scope| -> Result<_> {
+                let mut workers = Vec::new();
+                for i in 0..jobs.min(ids.len()) {
+                    let next = &next;
+                    let candidates = &candidates;
+                    let order = &order;
+                    let exact_args = &exact_args;
+                    workers.push(scope.spawn(move || -> Result<_> {
+                        let mut found = Vec::new();
+                        let job = format!("probe-{i}");
+                        while let Some(&id) = ids.get(next.fetch_add(1, Ordering::Relaxed)) {
+                            if started.elapsed() >= budget {
+                                break;
+                            }
+                            let began = Instant::now();
+                            let hits = candidates.get(&id).map(Vec::as_slice).unwrap_or_default();
+                            let named = hits.iter().take(if rescue { 0 } else { 6 }).map(
+                                |(_, bin, name)| {
+                                    let mut args = exact_args.clone();
+                                    args.push(name.clone());
+                                    (
+                                        Step {
+                                            bin: *bin,
+                                            args: Some(args),
+                                        },
+                                        Duration::from_millis(250),
+                                    )
+                                },
+                            );
+                            let groups = order
+                                .iter()
+                                .filter_map(|&bin| group_step(bin, hits, exact_args, rescue));
+                            let whole = order.iter().filter(|_| !rescue).map(|&bin| {
+                                (Step { bin, args: None }, Duration::from_millis(2500))
                             });
-                    let whole = order
-                        .iter()
-                        .map(|&bin| (Step { bin, args: None }, Duration::from_millis(2500)));
-                    for (step, limit) in named.chain(whole) {
-                        let left = budget.saturating_sub(started.elapsed());
-                        if left.is_zero() {
-                            break;
+                            for (step, limit) in named.chain(groups).chain(whole) {
+                                let left = budget.saturating_sub(started.elapsed());
+                                if left.is_zero() {
+                                    break;
+                                }
+                                let (outcome, _) = tests.run_steps(
+                                    bins,
+                                    &[step],
+                                    Some(id),
+                                    &job,
+                                    Some(left.min(limit)),
+                                    false,
+                                )?;
+                                if outcome == Ran::Caught {
+                                    found.push((id, began.elapsed()));
+                                    break;
+                                }
+                            }
                         }
-                        let (outcome, _) = tests.run_steps(
-                            bins,
-                            &[step],
-                            Some(id),
-                            &job,
-                            Some(left.min(limit)),
-                            false,
-                        )?;
-                        if outcome == Ran::Caught {
-                            found.push((id, mutant_start.elapsed()));
-                            break;
-                        }
-                    }
+                        Ok(found)
+                    }));
                 }
-                Ok(found)
-            }));
+                let mut caught = HashMap::new();
+                for worker in workers {
+                    caught.extend(worker.join().expect("probe worker")?);
+                }
+                Ok(caught)
+            })
+        };
+    let mut caught = try_ids(ids, false)?;
+    let remaining: Vec<_> = ids
+        .iter()
+        .copied()
+        .filter(|id| !caught.contains_key(id))
+        .collect();
+    // Spend the remainder of the same budget on longer named tests when
+    // there are few unresolved mutants. Catching the last one saves a trace
+    // of the entire suite.
+    if !remaining.is_empty() && remaining.len() <= jobs.saturating_mul(4) {
+        caught.extend(try_ids(&remaining, true)?);
+    }
+    Ok(caught)
+}
+
+fn group_step(
+    bin: usize,
+    hits: &[(u64, usize, String)],
+    exact_args: &[String],
+    rescue: bool,
+) -> Option<(Step, Duration)> {
+    let mut args = exact_args.to_vec();
+    let mut estimated_micros = 0u64;
+    let mut name_bytes = 0usize;
+    for (time, _, name) in hits.iter().filter(|(_, b, _)| *b == bin).take(48) {
+        estimated_micros = estimated_micros.saturating_add(*time);
+        name_bytes += name.len() + 1;
+        if name_bytes > 16 * 1024 || (!rescue && estimated_micros > 150_000) {
+            break;
         }
-        let mut caught = HashMap::new();
-        for worker in workers {
-            caught.extend(worker.join().expect("probe worker")?);
-        }
-        Ok(caught)
-    })
+        args.push(name.clone());
+    }
+
+    let (minimum, limit) = if rescue {
+        (1, Duration::from_secs(8))
+    } else {
+        (2, Duration::from_millis(350))
+    };
+    (args.len() >= exact_args.len() + minimum).then_some((
+        Step {
+            bin,
+            args: Some(args),
+        },
+        limit,
+    ))
 }
