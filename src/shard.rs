@@ -7,7 +7,7 @@ use std::str::FromStr;
 
 use anyhow::{Context, Error, anyhow, ensure};
 
-use crate::mutant::Mutant;
+use crate::mutant::{Genre, Mutant};
 use crate::rewrite::{Placement, placement};
 
 /// One part of a run that is divided into `n` parts.
@@ -115,7 +115,9 @@ impl Sharding {
 pub fn alone(mutants: &[Mutant]) -> Vec<bool> {
     mutants
         .iter()
-        .map(|m| placement(m) == Placement::Single)
+        // Keep the existing shard assignments for field deletions. Some
+        // still fall back to single builds, which can dominate a shard.
+        .map(|m| m.genre == Genre::StructField || placement(m) == Placement::Single)
         .collect()
 }
 

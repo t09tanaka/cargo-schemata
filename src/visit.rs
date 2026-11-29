@@ -659,7 +659,11 @@ impl<'ast> Visit<'ast> for DiscoveryVisitor<'_> {
                     };
                     self.push_mutant(
                         span,
-                        span,
+                        if i.attrs.is_empty() {
+                            i.span().into()
+                        } else {
+                            span
+                        },
                         None,
                         String::new(),
                         Genre::StructField,

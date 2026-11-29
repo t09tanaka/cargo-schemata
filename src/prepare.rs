@@ -16,7 +16,7 @@ use cargo_metadata::Artifact;
 use serde::Serialize;
 
 use crate::diag::{Diag, ErrSig, parse_messages};
-use crate::mutant::Mutant;
+use crate::mutant::{Genre, Mutant};
 use crate::proc::{Sink, run_group};
 use crate::rewrite::{
     FilePlan, Placement, Rendered, apply_single, arms_of_match, placement, runtime_module,
@@ -589,6 +589,11 @@ pub fn prepare(
         .context("cargo metadata on the work directory")?;
     let test_binaries = binaries(&artifacts, &meta, &emb.cargo.target_dir, None)?;
 
+    let struct_fields: BTreeSet<usize> = mutants
+        .iter()
+        .filter(|m| m.genre == Genre::StructField)
+        .map(|m| m.id)
+        .collect();
     let mut unviable: Vec<(usize, String)> = Vec::new();
     for (id, cause) in removed {
         match cause {
@@ -596,7 +601,9 @@ pub fn prepare(
                 single_why.insert(id, "run budget exhausted".into());
             }
             Cause::Error((code, message)) => {
-                let suspect = embedding_suspect(code.as_deref());
+                // A struct update can compile on its own even when the two
+                // branches borrow or move fields differently.
+                let suspect = struct_fields.contains(&id) || embedding_suspect(code.as_deref());
                 let text = match &code {
                     Some(c) => format!("{c}: {message}"),
                     None => message,

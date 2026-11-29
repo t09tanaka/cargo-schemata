@@ -108,7 +108,8 @@ pub struct Mutant {
     /// The syntactic unit that the mutation lives in, as byte offsets into the
     /// file on disk: the whole binary or unary expression, the whole function
     /// body block including braces, the match arm, the guard expression, or
-    /// the struct field with its trailing comma. Always contains `edit_range`.
+    /// the struct expression for a deleted field that can be embedded.
+    /// Always contains `edit_range`.
     pub target_range: Range<usize>,
     /// How a later stage can embed this mutant.
     pub context: Context,
