@@ -101,6 +101,9 @@ pub fn placement(m: &Mutant) -> Placement {
             Genre::FnValue | Genre::BinaryOperator | Genre::UnaryOperator | Genre::MatchArmGuard,
         )
         | (Context::NoIfWrap, Genre::MatchArm) => Placement::Embed,
+        (Context::NoIfWrap, Genre::StructField) if m.target_range != m.edit_range => {
+            Placement::Embed
+        }
         _ => Placement::Single,
     }
 }

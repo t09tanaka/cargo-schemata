@@ -132,7 +132,7 @@ The file names in the diff are matched with the paths of the mutants, relative t
 
 `--shard <k>/<n>` runs part `k` of `n` (`k` from 0) of the mutants, so that `n` machines can each take one. After `--in-diff` and the other filters, the mutants are divided by `--sharding` (or `sharding` in `.cargo/mutants.toml`):
 
-- `balanced` (the default): the mutants that cannot be switched and are built one at a time (const contexts, deleted struct fields and the like, see [Building](#building---build-only)) are dealt out in turn first, and the other mutants continue the turn, in list order. Each of them costs a build of the package of its own, one after the other, and so decides how long a part takes much more than the test runs of the others do. The parts get as many of them as each other (at most one apart), and as many mutants in all. In one crate of about 3300 mutants in four parts, `round-robin` gave two parts 7 of them and two parts 5, and those two parts were the slow ones. Whether a mutant cannot be switched follows from the kind of mutant and where it is in the source, not from a build, so every part computes it the same way; a mutant that is built alone only because the shared build failed on it is not known in advance and goes where the turn puts it.
+- `balanced` (the default): the mutants most likely to need their own builds (including const contexts and deleted struct fields) are dealt out in turn first, and the other mutants continue the turn, in list order. Each of them costs a build of the package of its own, one after the other, and so decides how long a part takes much more than the test runs of the others do. The parts get as many of them as each other (at most one apart), and as many mutants in all. In one crate of about 3300 mutants in four parts, `round-robin` gave two parts 7 of them and two parts 5, and those two parts were the slow ones. Every part predicts these builds from the kind and source location of each mutant. Deleted fields keep the same shard assignments when they can be embedded. Additional fallbacks discovered by the compiler follow the assignment made before building.
 - `round-robin`: mutant `i` of the list goes to part `i mod n`. Mutants that are slow tend to sit together (the mutants of one file test the same slow code), and this spreads them over all the parts, so the parts take about as long. In one crate of about 1000 mutants in four parts, the slowest slice took nearly twice as long as the fastest, and the slowest part sets the time of the whole run.
 - `slice`: consecutive ranges of the list, the first `ceil(total / n)` mutants to part 0 and so on (the last parts may be empty). This is the default of cargo-mutants.
 
@@ -215,9 +215,9 @@ position in the listing (`id`), the file, the function, the replaced region
 (`edit_range`) and the syntactic unit around it (`target_range`) as byte
 offsets into the file on disk, and a classification of where it sits: an
 ordinary run-time expression, a const context, or a place where an `if`
-cannot replace the code (the `&&` of a let chain, a deleted match arm or struct field). Only ordinary run-time
-expressions can be embedded in a single build; the others have to be built one
-at a time.
+cannot replace the code at the edit itself (the `&&` of a let chain, a deleted
+match arm or struct field). Some edits in the last category can be embedded
+by rewriting the enclosing expression or pattern.
 
 ## Building (`--build-only`)
 
@@ -229,14 +229,16 @@ Every target's root file gets a small module, `__schemata`, that reads
 - a function body: `if crate::__schemata::on(N) { return <value>; }` in front of the original body;
 - an operator or a match guard: `(if on(N1) { mutant1 } else if on(N2) { mutant2 } else { original })`,
   with the other mutants of the operands inside each copy;
-- a deleted match arm: `Pattern if !on(N) => ...`.
+- a deleted match arm: `Pattern if !on(N) => ...`;
+- a deleted field in a run-time struct update switches between the original
+  struct expression and the same expression with the field removed.
 
 `cargo check --tests` then finds the mutants that do not compile; their error spans are mapped to
 the mutant that produced them (bisecting when a span maps to none; a non-exhaustive `match`, which
 rustc reports at its scrutinee, among the deleted arms of that `match`, and only an error pointing into it counts as the same error), those mutants are taken out,
 and the rest is built once with `cargo test --no-run`. Mutants whose failure may come from the
-switch itself (type mismatches and the like) and mutants that cannot be switched (const contexts,
-let-chain `&&`, deleted struct fields) are built one at a time in `<target dir>/schemata/single-work`.
+switch itself (type mismatches and the like) and mutants that cannot be switched (const contexts
+and let-chain `&&`, for example) are built one at a time in `<target dir>/schemata/single-work`.
 Builds use `--cap-lints=warn`, so lints like `unreachable_code` or `#![deny(warnings)]` do not
 matter. `--build-only` prints the three groups (embedded, single, unviable) and the time of each
 stage; `--json` adds the test binaries with the working directory and environment to run them in.
@@ -259,8 +261,8 @@ A plain `cargo schemata` builds as described above, then:
    of them exit with 0 the mutant is *missed*. A mutant that
    did not compile is *unviable*. Standard input is closed and the output of the
    tests is discarded.
-4. **Mutants built on their own** (const contexts, `&&` in let chains, deleted
-   struct fields, and the ones whose type changes) are built and run one at a
+4. **Mutants built on their own** (const contexts, `&&` in let chains, and
+   the ones whose type changes, for example) are built and run one at a
    time, each right after its build: the test binaries and the `CARGO_BIN_EXE_*`
    binaries of a build are replaced by the next one. They run after the others,
    when nothing else is running.

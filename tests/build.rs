@@ -120,6 +120,7 @@ fn mutants_are_classified_and_embedded_ones_take_effect() {
         "replace == with != in evens",
         "with Ok(0)",
         "replace * with / in double",
+        "delete field a from struct Cfg",
     ] {
         find(r, "embedded", part);
     }
@@ -129,9 +130,7 @@ fn mutants_are_classified_and_embedded_ones_take_effect() {
     // `-> impl Iterator`: another concrete type than the body
     let it = find(r, "single", "with ::std::iter::empty()");
     assert!(it["why"].as_str().unwrap().contains("E0308"));
-    // const context and struct field deletion are always built on their own
-    let field = find(r, "single", "delete field a from struct Cfg");
-    assert!(field["why"].as_str().unwrap().contains("StructField"));
+    // Const contexts are built on their own.
     let consts: Vec<&Value> = r["single"]
         .as_array()
         .unwrap()
@@ -200,22 +199,15 @@ fn mutants_are_classified_and_embedded_ones_take_effect() {
         "replace == with != in evens",
         "with Ok(0)",
         "replace * with / in double",
+        "delete field a from struct Cfg",
     ] {
         let id = find(r, "embedded", part)["id"].as_u64().unwrap();
         assert!(!run_behavior(bins, Some(id)), "{part} survived");
     }
 
     // single builds carry their own binaries with the mutation compiled in
-    for part in [
-        "delete field a from struct Cfg",
-        "replace + with - in sum_text",
-    ] {
-        let m = find(r, "single", part);
-        assert!(
-            !run_behavior(&m["test_binaries"], None),
-            "{part} should fail its tests"
-        );
-    }
+    let swap = find(r, "single", "replace + with - in sum_text");
+    assert!(!run_behavior(&swap["test_binaries"], None));
     let it = find(r, "single", "with ::std::iter::empty()");
     assert!(!run_behavior(&it["test_binaries"], None));
 
